@@ -13,6 +13,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+
+      # The tree this run tests: on a pull_request the checkout is the PR's merge ref, so HEAD's tree
+      # is the exact bytes of "this PR landed on main as it stands". everythingdev's merge check
+      # reads the `ci-tree-<tree>` artifact below to know which bytes CI tested.
+      - name: Read the tree under test
+        id: tree
+        run: |
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          echo "name=ci-tree-$tree" >> "$GITHUB_OUTPUT"
+          echo "$tree" > "$RUNNER_TEMP/ci-tree.txt"
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -21,3 +31,15 @@ jobs:
       - run: npx astro check
       - run: npm run build
       - run: npm test
+
+      # Only a pull_request run records, and only after the steps above passed; the reader checks
+      # the whole run was green. Failing to record is not a CI failure.
+      - name: Record the tested tree
+        if: ${{ success() && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.tree.outputs.name }}
+          path: ${{ runner.temp }}/ci-tree.txt
+          overwrite: true
+          retention-days: 14
