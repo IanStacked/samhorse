@@ -13,24 +13,47 @@
 #   scripts/rollback.sh                  # list recent deployments (id, env, when)
 #   scripts/rollback.sh <deployment-id>  # roll production back to that deployment
 #
-# Requires CLOUDFLARE_API_TOKEN (Pages:Edit scope) and CLOUDFLARE_ACCOUNT_ID in
-# the environment. Never pass the token as a curl argument (-H "...$TOKEN")
+# Keys: CLOUDFLARE_API_TOKEN (Pages:Edit scope) and CLOUDFLARE_ACCOUNT_ID when
+# both are set; otherwise the entries of those names in Bitwarden, with
+# BWS_ACCESS_TOKEN from ~/.secrets.sh and the bws command. Never pass the token as a curl argument (-H "...$TOKEN")
 # directly - it would land in `ps`/`/proc/<pid>/cmdline`. It's fed to curl via
 # a config file (-K) built by the `printf` builtin so it never becomes a
 # separate process's argv either.
 set -uo pipefail
 
 PROJECT_NAME="${SAMHORSE_PAGES_PROJECT:-samhorse}"
-API="https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID:-}/pages/projects/${PROJECT_NAME}"
+API_BASE="${CLOUDFLARE_API_BASE:-https://api.cloudflare.com/client/v4}"
 
-if [[ -z "${CLOUDFLARE_API_TOKEN:-}" ]]; then
-  echo "error: CLOUDFLARE_API_TOKEN is not set (needs Cloudflare Pages:Edit scope)" >&2
-  exit 1
+from_bitwarden() {
+  local bws rows
+  bws="$(bash -c '. "$HOME/.secrets.sh" >/dev/null 2>&1; printf %s "${BWS_ACCESS_TOKEN:-}"')"
+  if [[ -z "$bws" ]]; then
+    echo "error: no BWS_ACCESS_TOKEN in ~/.secrets.sh: set CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID instead. Nothing changed" >&2
+    return 1
+  fi
+  if ! rows="$(BWS_ACCESS_TOKEN="$bws" timeout 60 bws secret list -o json --color no 2>/dev/null)"; then
+    echo "error: could not read Bitwarden (bws secret list). Nothing changed" >&2
+    return 1
+  fi
+  { read -r CLOUDFLARE_API_TOKEN; read -r CLOUDFLARE_ACCOUNT_ID; } < <(python3 -c '
+import json, sys
+try:
+    rows = {r["key"]: r["value"].strip() for r in json.load(sys.stdin)}
+except (ValueError, TypeError, KeyError):
+    rows = {}
+print(rows.get("CLOUDFLARE_API_TOKEN", ""))
+print(rows.get("CLOUDFLARE_ACCOUNT_ID", ""))
+' <<<"$rows")
+  if [[ -z "$CLOUDFLARE_API_TOKEN" || -z "$CLOUDFLARE_ACCOUNT_ID" ]]; then
+    echo "error: Bitwarden holds no CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID. Nothing changed" >&2
+    return 1
+  fi
+}
+
+if [[ -z "${CLOUDFLARE_API_TOKEN:-}" || -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]]; then
+  from_bitwarden || exit 1
 fi
-if [[ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]]; then
-  echo "error: CLOUDFLARE_ACCOUNT_ID is not set" >&2
-  exit 1
-fi
+API="${API_BASE}/accounts/${CLOUDFLARE_ACCOUNT_ID}/pages/projects/${PROJECT_NAME}"
 
 auth_header_cfg() {
   printf 'header = "Authorization: Bearer %s"\n' "${CLOUDFLARE_API_TOKEN}"
