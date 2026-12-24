@@ -21,6 +21,9 @@
 # separate process's argv either.
 set -uo pipefail
 
+# No repo file is used, and under a mise.toml nobody has trusted the python3 shim refuses to start.
+cd / || exit 1
+
 PROJECT_NAME="${SAMHORSE_PAGES_PROJECT:-samhorse}"
 API_BASE="${CLOUDFLARE_API_BASE:-https://api.cloudflare.com/client/v4}"
 

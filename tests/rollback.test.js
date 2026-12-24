@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,7 +14,17 @@ const KEYS = [
   { key: 'CLOUDFLARE_ACCOUNT_ID', value: 'acc' },
 ];
 
-async function rollback(args, secrets, rows) {
+// Stands in for mise's python3 shim, which refuses to start under a mise.toml nobody has trusted.
+const SHIM = `#!/bin/sh
+d=$PWD
+while [ "$d" != / ]; do
+  [ -f "$d/mise.toml" ] && { echo "mise ERROR $d/mise.toml is not trusted" >&2; exit 1; }
+  d=$(dirname "$d")
+done
+PATH=$REAL_PATH exec python3 "$@"
+`;
+
+async function rollback(args, secrets, rows, keys = {}) {
   const asked = [];
   const server = createServer((req, res) => {
     asked.push(`${req.method} ${req.url} ${req.headers.authorization}`);
@@ -26,18 +36,24 @@ async function rollback(args, secrets, rows) {
   const stub = `#!/bin/sh\n[ "$BWS_ACCESS_TOKEN" = open ] || exit 1\ncat <<'EOF'\n${JSON.stringify(rows)}\nEOF\n`;
   writeFileSync(join(home, 'bws'), stub);
   chmodSync(join(home, 'bws'), 0o755);
+  writeFileSync(join(home, 'python3'), SHIM);
+  chmodSync(join(home, 'python3'), 0o755);
+  const checkout = join(home, 'checkout');
+  mkdirSync(checkout);
+  writeFileSync(join(checkout, 'mise.toml'), '[tools]\nnode = "22"\n');
   const env = {
     ...process.env,
     HOME: home,
     PATH: `${home}:${process.env.PATH}`,
+    REAL_PATH: process.env.PATH,
     BWS_ACCESS_TOKEN: '',
     CLOUDFLARE_API_TOKEN: '',
     CLOUDFLARE_ACCOUNT_ID: '',
     CLOUDFLARE_API_BASE: `http://127.0.0.1:${server.address().port}`,
+    ...keys,
   };
   const done = await new Promise((resolve) => {
-    // Run outside the repo: under an untrusted mise.toml the python3 shim refuses to start.
-    execFile('bash', [SCRIPT, ...args], { env, cwd: home }, (error, out, err) =>
+    execFile('bash', [SCRIPT, ...args], { env, cwd: checkout }, (error, out, err) =>
       resolve({ code: error ? error.code : 0, out: out + err }),
     );
   });
@@ -52,6 +68,16 @@ test('takes its key from Bitwarden when none is set, and prints none of it', asy
     'POST /accounts/acc/pages/projects/samhorse/deployments/dep-1/rollback Bearer tok-secret',
   ]);
   assert.ok(!r.out.includes('tok-secret'));
+});
+
+test('reports a rollback that worked as worked when the keys are already set', async () => {
+  const r = await rollback(['dep-1'], '', [], {
+    CLOUDFLARE_API_TOKEN: 'tok-secret',
+    CLOUDFLARE_ACCOUNT_ID: 'acc',
+  });
+  assert.equal(r.code, 0, r.out);
+  assert.match(r.out, /Rollback succeeded/);
+  assert.equal(r.asked.length, 1);
 });
 
 for (const [name, secrets, rows] of [
