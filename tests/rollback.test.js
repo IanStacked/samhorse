@@ -36,7 +36,8 @@ async function rollback(args, secrets, rows) {
     CLOUDFLARE_API_BASE: `http://127.0.0.1:${server.address().port}`,
   };
   const done = await new Promise((resolve) => {
-    execFile('bash', [SCRIPT, ...args], { env }, (error, out, err) =>
+    // Run outside the repo: under an untrusted mise.toml the python3 shim refuses to start.
+    execFile('bash', [SCRIPT, ...args], { env, cwd: home }, (error, out, err) =>
       resolve({ code: error ? error.code : 0, out: out + err }),
     );
   });
